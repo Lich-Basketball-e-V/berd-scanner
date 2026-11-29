@@ -6,12 +6,14 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../api/scanner_api.dart';
 import '../api/scanner_ws.dart';
+import '../access_guard.dart';
 import '../config.dart';
 import '../widgets/berd_header.dart';
 import '../widgets/hardware_scan_field.dart';
 import '../widgets/verify_result_card.dart';
 import 'blocks_screen.dart';
 import 'pair_screen.dart';
+import 'unlock_screen.dart';
 import 'settings_screen.dart';
 
 class ScanScreen extends StatefulWidget {
@@ -21,7 +23,7 @@ class ScanScreen extends StatefulWidget {
   State<ScanScreen> createState() => _ScanScreenState();
 }
 
-class _ScanScreenState extends State<ScanScreen> {
+class _ScanScreenState extends State<ScanScreen> with WidgetsBindingObserver {
   MobileScannerController? _scannerCtrl;
   ScanInputMode _inputMode = ScanInputMode.hardwareScanner;
   final ScannerWsClient _ws = ScannerWsClient();
@@ -35,8 +37,10 @@ class _ScanScreenState extends State<ScanScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _ws.onRevoked = () async {
       await saveDeviceToken(null);
+    await clearAccessSession();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Gerät wurde im Dashboard abgemeldet.')),
@@ -86,9 +90,27 @@ class _ScanScreenState extends State<ScanScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_ws.disconnect());
     _scannerCtrl?.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_ensureAccess());
+    }
+  }
+
+  Future<void> _ensureAccess() async {
+    final ok = await isScannerAccessValid();
+    if (!ok && mounted) {
+      await clearAccessSession();
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => const UnlockScreen()),
+      );
+    }
   }
 
   Future<void> _setInputMode(ScanInputMode mode) async {
@@ -135,13 +157,28 @@ class _ScanScreenState extends State<ScanScreen> {
       }
       setState(() => _result = result);
     } on ScannerApiException catch (e) {
+      if (e.status == 403 && mounted) {
+        await clearAccessSession();
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => const UnlockScreen()),
+        );
+        return;
+      }
       setState(() {
         _error = e.message;
         _result = null;
       });
     } catch (e) {
+      final msg = e.toString();
+      if (msg.contains('Zugangscode') && mounted) {
+        await clearAccessSession();
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => const UnlockScreen()),
+        );
+        return;
+      }
       setState(() {
-        _error = e.toString();
+        _error = msg;
         _result = null;
       });
     } finally {
@@ -175,6 +212,7 @@ class _ScanScreenState extends State<ScanScreen> {
     );
     if (ok != true) return;
     await saveDeviceToken(null);
+    await clearAccessSession();
     if (!mounted) return;
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(builder: (_) => const PairScreen()),

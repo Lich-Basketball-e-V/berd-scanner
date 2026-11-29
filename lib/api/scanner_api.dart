@@ -48,6 +48,55 @@ class ScannerApi {
     return token;
   }
 
+  Future<AccessSession> session(String deviceToken) async {
+    final res = await http.get(
+      _uri('/api/booking-scanner/session'),
+      headers: {
+        'Accept': 'application/json',
+        'Authorization': 'Bearer $deviceToken',
+      },
+    );
+    return _parseAccessJson(res);
+  }
+
+  Future<AccessSession> unlock(String deviceToken, String accessCode) async {
+    final res = await http.post(
+      _uri('/api/booking-scanner/unlock'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'Authorization': 'Bearer $deviceToken',
+      },
+      body: jsonEncode({
+        'access_code': accessCode,
+        'code': accessCode,
+      }),
+    );
+    return _parseAccessJson(res);
+  }
+
+  AccessSession _parseAccessJson(http.Response res) {
+    Map<String, dynamic> json;
+    try {
+      json = jsonDecode(res.body) as Map<String, dynamic>;
+    } on FormatException {
+      throw ScannerApiException('Ungültige Server-Antwort', status: res.statusCode);
+    }
+    if (res.statusCode == 401 || res.statusCode == 403) {
+      throw ScannerApiException(
+        (json['error'] ?? json['message'] ?? 'Zugang verweigert').toString(),
+        status: res.statusCode,
+      );
+    }
+    if (res.statusCode < 200 || res.statusCode >= 300 || json['ok'] != true) {
+      throw ScannerApiException(
+        (json['error'] ?? json['message'] ?? 'Anfrage fehlgeschlagen').toString(),
+        status: res.statusCode,
+      );
+    }
+    return AccessSession.fromJson(json);
+  }
+
   Future<VerifyResult> verify(String deviceToken, String rawCode) async {
     final res = await http.post(
       _uri('/api/booking-scanner/verify'),
@@ -76,6 +125,32 @@ class ScannerApi {
       );
     }
     return VerifyResult.fromJson(json);
+  }
+}
+
+class AccessSession {
+  AccessSession({
+    required this.unlocked,
+    required this.requiresCode,
+    this.unlockedUntil,
+    this.ttlHours = 12,
+  });
+
+  final bool unlocked;
+  final bool requiresCode;
+  final DateTime? unlockedUntil;
+  final int ttlHours;
+
+  factory AccessSession.fromJson(Map<String, dynamic> json) {
+    final untilRaw = json['unlocked_until']?.toString();
+    return AccessSession(
+      unlocked: json['unlocked'] == true,
+      requiresCode: json['requires_code'] == true,
+      unlockedUntil: untilRaw != null && untilRaw.isNotEmpty
+          ? DateTime.tryParse(untilRaw)
+          : null,
+      ttlHours: (json['ttl_hours'] is num) ? (json['ttl_hours'] as num).toInt() : 12,
+    );
   }
 }
 

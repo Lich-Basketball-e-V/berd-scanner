@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 const pairPrefix = 'LBB-SCAN-PAIR:';
 const checkInPrefix = 'LBB-BERD:';
 const deviceTokenKey = 'lbb_berd_scanner_device_token';
+const accessUnlockedUntilKey = 'lbb_berd_scanner_access_until';
 const bookingBaseUrlKey = 'lbb_berd_scanner_booking_base_url';
 const scanInputModeKey = 'lbb_berd_scanner_scan_input_mode';
 
@@ -51,6 +52,27 @@ Future<String?> loadDeviceToken() async {
   final prefs = await SharedPreferences.getInstance();
   final t = prefs.getString(deviceTokenKey)?.trim();
   return t != null && t.isNotEmpty ? t : null;
+}
+
+Future<DateTime?> loadAccessUnlockedUntil() async {
+  final prefs = await SharedPreferences.getInstance();
+  final raw = prefs.getString(accessUnlockedUntilKey)?.trim();
+  if (raw == null || raw.isEmpty) return null;
+  final d = DateTime.tryParse(raw);
+  return d;
+}
+
+Future<void> saveAccessUnlockedUntil(DateTime? until) async {
+  final prefs = await SharedPreferences.getInstance();
+  if (until == null) {
+    await prefs.remove(accessUnlockedUntilKey);
+  } else {
+    await prefs.setString(accessUnlockedUntilKey, until.toUtc().toIso8601String());
+  }
+}
+
+Future<void> clearAccessSession() async {
+  await saveAccessUnlockedUntil(null);
 }
 
 Future<void> saveDeviceToken(String? token) async {

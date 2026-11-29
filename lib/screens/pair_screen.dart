@@ -4,7 +4,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import '../api/scanner_api.dart';
 import '../config.dart';
 import '../widgets/berd_header.dart';
-import 'scan_screen.dart';
+import 'home_gate.dart';
 import 'settings_screen.dart';
 
 class PairScreen extends StatefulWidget {
@@ -46,9 +46,10 @@ class _PairScreenState extends State<PairScreen> {
       final base = await loadBookingBaseUrl();
       final token = await ScannerApi(base).pair(code);
       await saveDeviceToken(token);
+      await clearAccessSession();
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const ScanScreen()),
+        MaterialPageRoute(builder: (_) => const HomeGate()),
       );
     } on ScannerApiException catch (e) {
       setState(() => _error = e.message);
