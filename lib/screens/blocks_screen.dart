@@ -184,6 +184,92 @@ class _BlocksScreenState extends State<BlocksScreen> {
 
   bool _isWholeDayBlocked(String dateKey) => _wholeDayBlockedDates.contains(dateKey);
 
+  Future<void> _addExtraSlot(String date) async {
+    if (_serviceId == null) return;
+    final today = DateTime.now();
+    final dayOnly = DateTime.parse(date);
+    final todayOnly = DateTime(today.year, today.month, today.day);
+    if (dayOnly.isBefore(todayOnly)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Vergangene Tage sind nicht möglich')),
+      );
+      return;
+    }
+
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: const TimeOfDay(hour: 10, minute: 0),
+      helpText: 'Start des Zusatzfensters',
+    );
+    if (picked == null) return;
+
+    final start =
+        '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Zusatz-Zeitfenster anlegen?'),
+        content: Text('$date · $start\n\nEinmalig buchbar, außerhalb der Regelzeiten möglich.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Abbrechen')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Anlegen')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+
+    setState(() => _busy = true);
+    try {
+      await widget.ws.request('extras.create', {
+        'service_id': _serviceId,
+        'slot_date': date,
+        'start_time': start,
+        'note': 'Empfang / Tablet',
+      });
+      await _reloadCalendarData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Zusatz-Zeitfenster angelegt')),
+        );
+      }
+    } catch (e) {
+      setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _removeExtraSlot(int extraId, String label) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Zusatzfenster entfernen?'),
+        content: Text(label),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Abbrechen')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Entfernen')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+
+    setState(() => _busy = true);
+    try {
+      await widget.ws.request('extras.delete', {'id': extraId});
+      await _reloadCalendarData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Zusatzfenster entfernt')),
+        );
+      }
+    } catch (e) {
+      setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _toggleWholeDay(String date) async {
     final whole = _isWholeDayBlocked(date);
     final ok = await showDialog<bool>(
@@ -261,13 +347,14 @@ class _BlocksScreenState extends State<BlocksScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                 children: [
                   Text(
-                    'Termine sperren',
+                    'Termine & Zeitfenster',
                     style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Tag antippen = Slots darunter. Slot antippen = einzelne Stunde sperren/freigeben. '
-                    'Tag gedrückt halten = ganzer Tag sperren oder ganztägige Sperre aufheben.',
+                    'Slot antippen = sperren/freigeben. Tag gedrückt halten = Ganztagssperre. '
+                    '„Zusatzfenster“ legt ein einmaliges buchbares Zeitfenster an. '
+                    'Zusatz-Slot gedrückt halten = entfernen.',
                     style: theme.textTheme.bodyMedium?.copyWith(color: Colors.grey.shade700),
                   ),
                   const SizedBox(height: 16),
@@ -382,6 +469,11 @@ class _BlocksScreenState extends State<BlocksScreen> {
                         style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
                       ),
                       const Spacer(),
+                      FilledButton.tonalIcon(
+                        onPressed: _busy ? null : () => unawaited(_addExtraSlot(selectedKey)),
+                        icon: const Icon(Icons.add, size: 20),
+                        label: const Text('Zusatzfenster'),
+                      ),
                       IconButton(
                         onPressed: _busy ? null : () => unawaited(_reloadCalendarData()),
                         icon: const Icon(Icons.refresh),
@@ -420,9 +512,19 @@ class _BlocksScreenState extends State<BlocksScreen> {
                     ),
                   if (_isWholeDayBlocked(selectedKey)) const SizedBox(height: 12),
                   if (selectedDay == null || selectedDay.slots.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 24),
-                      child: Center(child: Text('Keine buchbaren Slots an diesem Tag')),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 24),
+                      child: Column(
+                        children: [
+                          const Text('Keine regulären Slots — optional Zusatzfenster anlegen.'),
+                          const SizedBox(height: 12),
+                          OutlinedButton.icon(
+                            onPressed: _busy ? null : () => unawaited(_addExtraSlot(selectedKey)),
+                            icon: const Icon(Icons.add),
+                            label: const Text('Zusatz-Zeitfenster'),
+                          ),
+                        ],
+                      ),
                     )
                   else
                     Wrap(
@@ -435,11 +537,16 @@ class _BlocksScreenState extends State<BlocksScreen> {
                         final blocked = slot['blocked'] == true;
                         final taken = slot['taken'] == true && !blocked;
                         final available = slot['available'] == true;
+                        final isExtra = slot['extra'] == true;
+                        final extraId = slot['extra_id'] is int
+                            ? slot['extra_id'] as int
+                            : int.tryParse('${slot['extra_id']}');
 
                         Color bg;
                         Color fg;
                         String label;
                         VoidCallback? onTap;
+                        VoidCallback? onLongPress;
 
                         if (past) {
                           bg = Colors.grey.shade200;
@@ -459,10 +566,28 @@ class _BlocksScreenState extends State<BlocksScreen> {
                           label = '$start belegt';
                           onTap = null;
                         } else if (available) {
-                          bg = const Color(0xFFD1FAE5);
-                          fg = const Color(0xFF047857);
-                          label = '$start–$end frei';
+                          if (isExtra) {
+                            bg = const Color(0xFFDBEAFE);
+                            fg = const Color(0xFF1D4ED8);
+                            label = '$start–$end · Zusatz';
+                          } else {
+                            bg = const Color(0xFFD1FAE5);
+                            fg = const Color(0xFF047857);
+                            label = '$start–$end frei';
+                          }
                           onTap = () => unawaited(_toggleSlot(selectedKey, start, false));
+                          if (isExtra && extraId != null) {
+                            onLongPress = () =>
+                                unawaited(_removeExtraSlot(extraId, '$selectedKey · $start'));
+                          }
+                        } else if (isExtra && blocked) {
+                          bg = const Color(0xFFFEE2E2);
+                          fg = const Color(0xFFB91C1C);
+                          label = '$start · Zusatz · gesperrt';
+                          onTap = () => unawaited(_toggleSlot(selectedKey, start, true));
+                          if (extraId != null) {
+                            onLongPress = () => unawaited(_removeExtraSlot(extraId, '$start · Zusatz'));
+                          }
                         } else {
                           bg = Colors.grey.shade200;
                           fg = Colors.grey.shade700;
@@ -475,6 +600,7 @@ class _BlocksScreenState extends State<BlocksScreen> {
                           borderRadius: BorderRadius.circular(12),
                           child: InkWell(
                             onTap: _busy ? null : onTap,
+                            onLongPress: _busy ? null : onLongPress,
                             borderRadius: BorderRadius.circular(12),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
@@ -521,6 +647,7 @@ class _SlotLegend extends StatelessWidget {
         chip('Belegt', const Color(0xFFFEF3C7), const Color(0xFFB45309)),
         chip('Vorbei', Colors.grey.shade200, Colors.grey.shade600),
         chip('Ganztag ●', const Color(0xFFFEE2E2), const Color(0xFFB91C1C)),
+        chip('Zusatz', const Color(0xFFDBEAFE), const Color(0xFF1D4ED8)),
       ],
     );
   }
